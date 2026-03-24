@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel de Compras - Lucas & Wellida</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        :root { --primary:#0b57d0; --bg:#f8f9fa; --red:#d93025; --green:#1e8e3e; --gray:#5f6368; }
+        body { font-family: 'Segoe UI', Arial, sans-serif; background:var(--bg); padding:20px; margin:0; }
+        .header { background: var(--primary); color: white; padding: 20px; margin-bottom: 20px; border-radius: 0 0 15px 15px; display: flex; justify-content: space-between; align-items: center; }
+        .card { background:#fff; padding:20px; border-radius:10px; margin-bottom:20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .kpis { display:flex; gap:15px; flex-wrap:wrap; margin-bottom: 20px; }
+        .kpi { flex:1; min-width:200px; padding:20px; border-radius:12px; background:#fff; border-bottom: 4px solid var(--primary); }
+        .kpi span { color: var(--gray); font-size: 12px; text-transform: uppercase; font-weight: bold; }
+        .kpi div { font-size: 22px; font-weight: bold; margin-top: 5px; }
+        
+        .charts-container { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin-bottom: 20px; }
+        canvas { max-height: 250px; }
+
+        .controles { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; align-items: center; }
+        input, select { padding:12px; border-radius:8px; border:1px solid #ddd; outline: none; font-size: 14px; }
+        input { flex: 2; min-width: 200px; }
+        select { flex: 1; min-width: 150px; cursor: pointer; background: white; }
+        
+        .btn-group { display: flex; gap: 8px; }
+        .btn { padding: 10px 15px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; color: white; transition: 0.3s; }
+        .btn-excel { background: #1d6f42; }
+        .btn-pdf { background: #b30b00; }
+        .btn:hover { opacity: 0.8; transform: translateY(-1px); }
+
+        .table-container { overflow-x: auto; }
+        table { width:100%; border-collapse:collapse; min-width: 900px; }
+        th, td { padding:12px; border-bottom:1px solid #eee; text-align: left; }
+        th { background:#f1f3f4; color: var(--gray); text-transform: uppercase; font-size: 11px; position: sticky; top: 0; }
+        .negativo { color:var(--red); font-weight:bold; }
+        .positivo { color:var(--green); font-weight:bold; }
+        .alerta-estoque { color: var(--red); font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <div>
+        <h1 style="margin:0; font-size: 22px;">Planejamento de Compras</h1>
+        <p style="margin:5px 0 0 0; opacity: 0.8; font-size: 14px;">Gestão Lucas & Wellida</p>
+    </div>
+    <div class="btn-group">
+        <button class="btn btn-excel" onclick="exportarExcel()">📊 Excel</button>
+        <button class="btn btn-pdf" onclick="exportarPDF()">📄 PDF</button>
+    </div>
+</div>
+
+<div class="kpis">
+    <div class="kpi"><span>Faturamento Total</span><div id="kpi_fat">R$ 0,00</div></div>
+    <div class="kpi"><span>Estoque Total</span><div id="kpi_est">R$ 0,00</div></div>
+    <div class="kpi"><span>Meta de Compra Total</span><div id="kpi_orc">R$ 0,00</div></div>
+</div>
+
+<div class="charts-container">
+    <div class="card">
+        <h3 style="font-size:14px; color:var(--gray); margin-top:0;">Divisão por Meta de Compra (R$)</h3>
+        <canvas id="chartPizza"></canvas>
+    </div>
+    <div class="card">
+        <h3 style="font-size:14px; color:var(--gray); margin-top:0;">Faturamento por Comprador</h3>
+        <canvas id="chartBarras"></canvas>
+    </div>
+</div>
+
+<div class="card controles">
+    <input type="text" id="busca" placeholder="🔍 Buscar fornecedor..." oninput="filtrar()">
+    <select id="filtro_comprador" onchange="filtrar()">
+        <option value="">👤 Todos os Compradores</option>
+        <option value="LUCAS">LUCAS</option>
+        <option value="WELLIDA">WELLIDA</option>
+    </select>
+</div>
+
+<div class="card">
+    <div class="table-container" id="tabela_area">
+        <div id="status_msg" style="text-align:center; padding: 40px; color: var(--gray);">Carregando banco de dados...</div>
+    </div>
+</div>
+
+<script>
+const csvUrl = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTo1OuOkL2wllvOpDo-K4N-iywod_RnQ4lG191_VbmpWn0TsppEuESFkGeZQYgFnUKM--epHEx_YRxx/pub?gid=0&single=true&output=csv";
+
+let dadosOriginais = [];
+let dadosFiltrados = [];
+let chartPizza, chartBarras;
+
+function carregar() {
+    Papa.parse(csvUrl, {
+        download: true, header: true, skipEmptyLines: true,
+        complete: function(results) {
+            dadosOriginais = results.data.map(item => {
+                if (!item["FORNECEDOR"]) return null;
+                const fat = parseNum(getCol(item, ["FAT. TRI","FAT TRI","FATURAMENTO"]));
+                const est = parseNum(item["ESTOQUE"]);
+                
+                // Cálculo de Dias de Estoque (Baseado na média mensal do faturamento trimestral)
+                const vendaMensal = fat / 3;
+                const diasEstoque = vendaMensal > 0 ? (est / vendaMensal) * 30 : 0;
+
+                return {
+                    comp: (item["COMPRADOR"] || "N/D").toUpperCase().trim(),
+                    forn: item["FORNECEDOR"].toUpperCase(),
+                    fat: fat,
+                    est: est,
+                    dias: diasEstoque,
+                    orc: parseNum(getCol(item, ["META DE COMPRA","ORÇAMENTO COMPRA"]))
+                };
+            }).filter(i => i !== null);
+            filtrar();
+        }
+    });
+}
+
+
+function getCol(item, nomes) {
+    for (let n of nomes) {
+        if (item[n] !== undefined && item[n] !== "") return item[n];
+    }
+    return 0;
+}
+
+function parseNum(v) {
+    if (!v) return 0;
+    let n = v.toString().replace(/[R$\s]/g, '').replace(/\./g, '').replace(',', '.');
+    return parseFloat(n) || 0;
+}
+
+function filtrar() {
+    const termo = document.getElementById("busca").value.toUpperCase();
+    const comprador = document.getElementById("filtro_comprador").value;
+    
+    dadosFiltrados = dadosOriginais.filter(i => {
+        const bateNome = i.forn.includes(termo);
+        const bateComprador = comprador === "" || i.comp === comprador;
+        return bateNome && bateComprador;
+    });
+    
+    render(dadosFiltrados);
+    atualizarGraficos(dadosFiltrados);
+}
+
+function render(lista) {
+    let f=0, e=0, o=0;
+    let html = `<table><thead><tr><th>Comprador</th><th>Fornecedor</th><th>Faturamento</th><th>Estoque</th><th>Dias Estoque</th><th>Meta de Compra</th></tr></thead><tbody>`;
+    
+    lista.forEach(i => {
+        f += i.fat; e += i.est; o += i.orc;
+        
+        // Lógica de alerta em vermelho: > 45 ou < 30
+        const classeAlerta = (i.dias > 45 || i.dias < 30) ? 'alerta-estoque' : '';
+
+        html += `<tr>
+            <td>${i.comp}</td>
+            <td><strong>${i.forn}</strong></td>
+            <td>R$ ${i.fat.toLocaleString('pt-BR', {minimumFractionDigits:2})}</td>
+            <td>R$ ${i.est.toLocaleString('pt-BR', {minimumFractionDigits:2})}</td>
+            <td class="${classeAlerta}">${Math.round(i.dias)} dias</td>
+            <td class="${i.orc < 0 ? 'negativo' : 'positivo'}">R$ ${i.orc.toLocaleString('pt-BR', {minimumFractionDigits:2})}</td>
+        </tr>`;
+    });
+
+    document.getElementById("tabela_area").innerHTML = html + `</tbody></table>`;
+    document.getElementById("kpi_fat").innerText = "R$ " + f.toLocaleString('pt-BR', {minimumFractionDigits:2});
+    document.getElementById("kpi_est").innerText = "R$ " + e.toLocaleString('pt-BR', {minimumFractionDigits:2});
+    document.getElementById("kpi_orc").innerText = "R$ " + o.toLocaleString('pt-BR', {minimumFractionDigits:2});
+    document.getElementById("kpi_orc").className = o < 0 ? "negativo" : "positivo";
+}
+
+function atualizarGraficos(lista) {
+    const resumo = lista.reduce((acc, i) => {
+        if(!acc[i.comp]) acc[i.comp] = { fat: 0, orc: 0 };
+        acc[i.comp].fat += i.fat;
+        acc[i.comp].orc += i.orc;
+        return acc;
+    }, {});
+
+    const labels = Object.keys(resumo);
+    const fatData = labels.map(l => resumo[l].fat);
+    const orcData = labels.map(l => resumo[l].orc);
+
+    if (chartPizza) chartPizza.destroy();
+    if (chartBarras) chartBarras.destroy();
+
+    const ctxP = document.getElementById('chartPizza').getContext('2d');
+    chartPizza = new Chart(ctxP, {
+        type: 'doughnut',
+        data: {
+            labels: labels,
+            datasets: [{ data: orcData, backgroundColor: ['#0b57d0', '#fbbc04', '#34a853', '#ea4335'] }]
+        },
+        options: { plugins: { legend: { position: 'bottom' } }, maintainAspectRatio: false }
+    });
+
+    const ctxB = document.getElementById('chartBarras').getContext('2d');
+    chartBarras = new Chart(ctxB, {
+        type: 'bar',
+        data: {
+            labels: labels,
+            datasets: [{ label: 'Faturamento', data: fatData, backgroundColor: '#0b57d0' }]
+        },
+        options: { scales: { y: { beginAtZero: true } }, maintainAspectRatio: false }
+    });
+}
+
+function exportarExcel() {
+    const ws = XLSX.utils.json_to_sheet(dadosFiltrados.map(i => ({
+        "COMPRADOR": i.comp, "FORNECEDOR": i.forn, "FATURAMENTO": i.fat, "ESTOQUE": i.est, "DIAS ESTOQUE": Math.round(i.dias), "META DE COMPRA": i.orc
+    })));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Dados");
+    XLSX.writeFile(wb, "Painel_Compras_Lucas_Wellida.xlsx");
+}
+
+function exportarPDF() {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF('l', 'mm', 'a4');
+    doc.text("Relatório de Planejamento - Meta de Compras", 14, 15);
+    doc.autoTable({
+        head: [["Comprador", "Fornecedor", "Faturamento", "Estoque", "Dias Est.", "Meta Compra"]],
+        body: dadosFiltrados.map(i => [i.comp, i.forn, i.fat.toFixed(2), i.est.toFixed(2), Math.round(i.dias), i.orc.toFixed(2)]),
+        startY: 20, theme: 'grid'
+    });
+    doc.save("Relatorio_Compras.pdf");
+}
+
+carregar();
+</script>
+</body>
+</html>
